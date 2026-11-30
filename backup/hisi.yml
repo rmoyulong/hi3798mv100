@@ -1,0 +1,326 @@
+name: Hi3798MV100 内核自动构建
+
+# ============================================================
+# 修订说明（v5）
+# ------------------------------------------------------------
+# 1) 基线跟随补丁库 baseline：KERNEL_VERSION = 7.4-rc3，
+#    BASE_SHA = 19d1b4de6d37bccecc3ad9144d279f1baa405eb1
+# 2) 版本校验改为“规范化后比较”（去掉 X.Y.0 里的 .0），
+#    7.4-rc3 与内核自报的 7.4.0-rc3 视为同一版本
+# 3) 补丁库为“根目录平铺 quilt 库”：无 pending-7.4/hack-7.4 桶目录、
+#    无 series；补丁应用继续调用仓库根目录的 apply_histb_patches.sh
+# 4) eMMC 驱动符号以 kernel.config 与设备树为准，不再猜：
+#    dts 中 emmc 节点 compatible = "hisilicon,hi3798cv200-dw-mshc"
+#      -> drivers/mmc/host/dw_mmc-hi3798cv200.c
+#      -> CONFIG_MMC_DW / MMC_DW_PLTFM / MMC_DW_HI3798CV200
+#    内核中不存在 CONFIG_MMC_HISI / CONFIG_MMC_HISI_SDHCI，已彻底移除
+# 5) 全部 | head 管道已去掉，避免 SIGPIPE 造成的假失败
+# 6) 启动参数由 bootargs 分区下发，内核内 CONFIG_CMDLINE 留空
+# 7) uImage 保持加载/入口 0x02000000、-C none，
+#    设备树追加在 zImage 末尾并校验魔数 d00dfeed
+# 8) 【本版新增】构建成功后自动发布到 GitHub Release，
+#    附带说明文本与校验用的 sha256sums.txt
+# ============================================================
+
+on:
+  push:
+    branches: [ master, main ]
+    paths:
+      - '.github/workflows/hisi.yml'
+      - 'kernel.config'
+      - 'apply_histb_patches.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-hi3798mv100:
+    name: 编译 Hi3798MV100 内核+模块
+    runs-on: ubuntu-22.04
+    env:
+      ARCH: arm
+      CROSS_COMPILE: arm-linux-gnueabihf-
+      KERNEL_REPO: https://github.com/torvalds/linux.git
+      # 补丁仓库
+      PATCHES_REPO: https://github.com/rmoyulong/histb-mainline_patches
+      # 与补丁库 baseline 逐字一致
+      PATCHES_BASE_SHA: a4d7daea71be591034445c17d4d81132a1785a12
+      PATCHES_KERNEL_VERSION: 7.4-rc4
+      # uImage 头内地址，与实机验证过的镜像一致
+      UIMAGE_LOADADDR: "0x02000000"
+      TARGET_DTB: hi3798mv100-ec6108v9c.dtb
+      BOOT_PART: /dev/mmcblk0p6
+
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 校验必要文件存在
+        run: |
+          set -euo pipefail
+          for f in apply_histb_patches.sh kernel.config; do
+            [ -f "$f" ] || { echo "::error::根目录缺少 $f"; exit 1; }
+          done
+          chmod +x apply_histb_patches.sh
+          ls -lh apply_histb_patches.sh kernel.config
+
+      - name: 安装 ARM32 交叉编译依赖
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf \
+            bc bison flex libssl-dev libncurses5-dev ccache kmod \
+            u-boot-tools device-tree-compiler quilt git wget xz-utils
+          arm-linux-gnueabihf-gcc --version | sed -n '1p'
+
+      - name: 拉取内核源码（匹配补丁基线 commit）
+        run: |
+          set -euo pipefail
+          echo "拉取内核基线：$PATCHES_KERNEL_VERSION (commit: $PATCHES_BASE_SHA)"
+          git clone --filter=blob:none --no-checkout "$KERNEL_REPO" linux_build
+          cd linux_build
+          git checkout -q "$PATCHES_BASE_SHA"
+
+          # 规范化：7.4.0-rc2 -> 7.4-rc3，使两种写法等价
+          norm() { printf '%s' "$1" | sed -E 's/^([0-9]+\.[0-9]+)\.0/\1/'; }
+          ACT="$(make -s kernelversion)"
+          EXP="$PATCHES_KERNEL_VERSION"
+          echo "实际内核版本：$ACT ；baseline 期望：$EXP"
+          if [ "$(norm "$ACT")" != "$(norm "$EXP")" ]; then
+            echo "::error::版本不匹配：期望 $EXP，实际 $ACT"
+            exit 1
+          fi
+          echo "版本校验通过：$ACT"
+
+      - name: 拉取补丁仓库
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "$PATCHES_REPO" histb-patches
+          cd histb-patches
+          echo "=== 补丁库 baseline ==="
+          grep -E 'KERNEL_VERSION|BASE_SHA' baseline || true
+          echo "=== 补丁库布局检查（根目录平铺 quilt 库）==="
+          # mapfile 一次读完，不用 head，避免 SIGPIPE
+          mapfile -t patches < <(find . -maxdepth 1 -name '*.patch' -type f | LC_ALL=C sort -V)
+          echo "根目录补丁数量：${#patches[@]}"
+          if [ "${#patches[@]}" -eq 0 ]; then
+            echo "::error::补丁库根目录下没有 .patch 文件"
+            exit 1
+          fi
+          echo "前3个补丁："
+          for p in "${patches[@]:0:3}"; do echo "  $p"; done
+          if [ -f quilt.conf ]; then
+            echo "quilt.conf 存在（--fuzz=0）"
+          else
+            echo "::warning::未见 quilt.conf"
+          fi
+          if [ -f series ]; then
+            echo "存在 series，脚本将按 series 顺序应用"
+          else
+            echo "无 series，脚本将按文件名序号排序应用全部补丁"
+          fi
+
+      - name: 应用 histb 补丁（调用仓库根目录 apply_histb_patches.sh）
+        run: |
+          set -euo pipefail
+          cd linux_build
+          # 该脚本自判：有 series 按 series，没有则按文件名序号应用根目录全部 *.patch；
+          # 等价于 quilt --fuzz=0，遇冲突即中止并回滚，不会静默产出缺补丁的内核
+          PATCHES_DIR="../histb-patches" CI=true bash ../apply_histb_patches.sh -y
+          echo "=== 板级 dts 检查 ==="
+          ls arch/arm/boot/dts/hisilicon/hi3798mv100*.dts 2>/dev/null || true
+          grep -l "ec6108" arch/arm/boot/dts/hisilicon/*.dts 2>/dev/null || true
+
+      - name: 恢复 ccache 缓存
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: "${{ runner.os }}-ccache-${{ env.PATCHES_KERNEL_VERSION }}-${{ github.sha }}"
+          restore-keys: |
+            ${{ runner.os }}-ccache-${{ env.PATCHES_KERNEL_VERSION }}-
+            ${{ runner.os }}-ccache-
+            
+      - name: 部署内核配置并强制关键驱动内置
+        run: |
+          set -euo pipefail
+          cd linux_build
+          [ -f ../kernel.config ] || { echo "::error::仓库根目录缺少 kernel.config"; exit 1; }
+          cp ../kernel.config .config
+
+          # 说明：kernel.config 本身已包含下列全部项目，这里的 scripts/config
+          # 只是防止旧配置被覆盖时丢项，符号名以内核 Kconfig 为准
+          scripts/config --enable ARCH_HISI
+          scripts/config --enable ARCH_MULTI_V7
+          scripts/config --enable USE_OF
+          # eMMC：(compatible = "hisilicon,hi3798cv200-dw-mshc")
+          scripts/config --enable MMC
+          scripts/config --enable MMC_BLOCK
+          scripts/config --enable MMC_DW
+          scripts/config --enable MMC_DW_PLTFM
+          scripts/config --enable MMC_DW_HI3798CV200
+          # 控制台串口
+          scripts/config --enable SERIAL_AMBA_PL011
+          scripts/config --enable SERIAL_AMBA_PL011_CONSOLE
+          # 根文件系统
+          scripts/config --enable EXT4_FS
+          scripts/config --enable EXT4_USE_FOR_EXT2
+          scripts/config --enable JBD2
+          scripts/config --enable FS_MBCACHE
+          # 追加设备树 / ATAG 兼容
+          scripts/config --enable ARM_APPENDED_DTB
+          scripts/config --enable ARM_ATAG_DTB_COMPAT
+          scripts/config --enable ARM_ATAG_DTB_COMPAT_CMDLINE_FROM_BOOTLOADER
+          scripts/config --disable RANDOMIZE_BASE
+          # 启动参数交给 bootargs 分区传，不在内核里写死 root=
+          scripts/config --set-str CMDLINE ""
+
+          make olddefconfig
+
+          echo "=== 关键配置最终取值 ==="
+          for s in ARCH_HISI ARCH_MULTI_V7 USE_OF ARM_APPENDED_DTB ARM_ATAG_DTB_COMPAT \
+                   ARM_ATAG_DTB_COMPAT_CMDLINE_FROM_BOOTLOADER \
+                   SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE \
+                   MMC MMC_BLOCK MMC_DW MMC_DW_PLTFM MMC_DW_HI3798CV200 \
+                   EXT4_FS JBD2 FS_MBCACHE; do
+            if grep -qE "^CONFIG_${s}=y$" .config; then
+              echo "OK   CONFIG_${s}=y"
+            else
+              echo "::error::CONFIG_$s 未开启"
+              exit 1
+            fi
+          done
+          echo "CMDLINE 取值：$(grep -E '^CONFIG_CMDLINE=' .config)"
+          echo "=== 最终内核版本 ==="
+          make -s kernelrelease
+
+      - name: 编译内核、设备树、模块
+        run: |
+          set -euo pipefail
+          cd linux_build
+          export CCACHE_DIR="$HOME/.ccache"
+          ccache --max-size=5G
+          ccache -z
+          make -j"$(nproc)" CROSS_COMPILE="ccache $CROSS_COMPILE" zImage
+          make -j"$(nproc)" CROSS_COMPILE="ccache $CROSS_COMPILE" dtbs
+          make -j"$(nproc)" CROSS_COMPILE="ccache $CROSS_COMPILE" modules
+          ccache -s
+
+      - name: 追加设备树并打包 uImage
+        run: |
+          set -euo pipefail
+          cd linux_build
+          ZIMG=arch/arm/boot/zImage
+          DTB="arch/arm/boot/dts/hisilicon/$TARGET_DTB"
+          if [ ! -f "$DTB" ]; then
+            echo "::error::设备树不存在: $DTB"
+            ls arch/arm/boot/dts/hisilicon/hi3798mv100*.dtb
+            exit 1
+          fi
+
+          cat "$ZIMG" "$DTB" > zImage-dtb
+
+          ZSIZE=$(stat -c%s "$ZIMG")
+          DTB_SIZE=$(stat -c%s "$DTB")
+          MAGIC=$(dd if=zImage-dtb bs=1 skip="$ZSIZE" count=4 2>/dev/null | od -A n -t x1 | tr -d ' \n\t')
+          echo "zImage=$ZSIZE 字节, dtb=$DTB_SIZE 字节, 追加处魔数=$MAGIC"
+          if [ "$MAGIC" != "d00dfeed" ]; then
+            echo "::error::设备树追加位置错误，魔数不是 d00dfeed"
+            exit 1
+          fi
+
+          mkimage -A arm -O linux -T kernel -C none \
+            -a "$UIMAGE_LOADADDR" -e "$UIMAGE_LOADADDR" \
+            -n "Linux-$PATCHES_KERNEL_VERSION-hi3798mv100" \
+            -d zImage-dtb arch/arm/boot/uImage
+
+          echo "=== uImage 头信息 ==="
+          mkimage -l arch/arm/boot/uImage
+          echo "uImage 总大小: $(stat -c%s arch/arm/boot/uImage) 字节（实机可启动镜像约 7328134 字节）"
+
+      - name: 整理产物
+        run: |
+          set -euo pipefail
+          cd linux_build
+          rm -rf out
+          mkdir -p out
+          KREL="$(make -s kernelrelease)"
+          cp arch/arm/boot/uImage out/uImage
+          cp arch/arm/boot/zImage out/zImage
+          cp arch/arm/boot/dts/hisilicon/*.dtb out/
+          cp .config "out/config-$KREL"
+          make INSTALL_MOD_PATH="$PWD/out/_mod" modules_install
+          rm -f out/_mod/lib/modules/*/build out/_mod/lib/modules/*/source
+          tar -czf out/modules.tar.gz -C out/_mod .
+          rm -rf out/_mod
+          # 生成校验清单，便于上机前后核对
+          cd out
+          sha256sum uImage modules.tar.gz zImage "config-$KREL" > sha256sums.txt
+          cat sha256sums.txt
+          echo "内核 release: $KREL"
+          echo "=== 产物列表 ==="
+          ls -lh
+
+      - name: 生成发布说明
+        run: |
+          cat > linux_build/release_notes.md <<EOF
+          # Hi3798MV100 内核 ${KREL}
+
+          面向海思 Hi3798MV100 机顶盒（unt400b / EC6108V9C 系列）的自编译内核。
+
+          ## 说明文本
+
+          - 内核基线：Linux ${KREL}（commit ${PATCHES_BASE_SHA}），工作树按补丁库 baseline 提取
+          - 补丁来源：histb-mainline_patches，根目录平铺 quilt 库，--fuzz=0 严格应用，冲突即回滚
+          - 内核配置：来自仓库 kernel.config，串口、eMMC、ext4 均编入内核（=y），不依赖模块
+          - eMMC 驱动：compatible = hisilicon,hi3798cv200-dw-mshc，对应 CONFIG_MMC_DW_HI3798CV200
+          - 启动参数：内核内 CONFIG_CMDLINE 留空，root= 由 bootargs 分区下发，不写死分区号
+          - 镜像格式：uImage 加载地址/入口地址均为 ${UIMAGE_LOADADDR}，不压缩（-C none）
+          - 设备树：${TARGET_DTB} 追加在 zImage 末尾，追加处魔数校验为 d00dfeed
+
+          ## 产物
+
+          | 文件 | 用途 |
+          | --- | --- |
+          | uImage | 内核镜像，写入 p6 (kernel) 分区 |
+          | modules.tar.gz | 内核模块，解压到根目录 / |
+          | zImage | 未打包的裸内核，仅供核对 |
+          | config-* | 本次实际使用的内核配置 |
+          | dtbs | 全部编译出的设备树 |
+          | sha256sums.txt | 上述产物的校验值 |
+
+            ## 刷写步骤（顺序不可颠倒）
+
+            1. 把 boot.img、modules.tar.gz 传到机器 /tmp 目录
+            2. 先备份：dd if=${BOOT_PART} of=/root/boot.bak bs=1M conv=fsync
+            3. 先装模块：cd / && tar -xzf /tmp/modules.tar.gz && sync
+            4. 再刷内核：dd if=/tmp/boot.img of=${BOOT_PART} bs=1M conv=fsync && sync
+            5. 等待数秒后 reboot
+
+            ## 回滚
+
+            若启动异常（指示灯异常闪烁、TTL 无输出），用备份镜像写回
+            dd if=/root/boot.bak of=${BOOT_PART} bs=1M conv=fsync && sync
+
+            校验值见 sha256sums.txt，上机前建议先在电脑上比对一次。
+          EOF
+
+
+      - name: 发布到 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: hi3798mv100_latest
+          body_path: linux_build/release_notes.md
+          allowUpdates: true
+          replacesArtifacts: true
+          artifactErrorsFailBuild: true
+          files: |
+            linux_build/out/zImage
+            linux_build/out/uImage
+            linux_build/out/*.dtb
+            linux_build/out/config-*
+            linux_build/out/modules.tar.gz
+            linux_build/out/sha256sums.txt

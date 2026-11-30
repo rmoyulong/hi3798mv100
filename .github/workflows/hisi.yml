@@ -45,8 +45,8 @@ jobs:
       # 补丁仓库
       PATCHES_REPO: https://github.com/rmoyulong/histb-mainline_patches
       # 与补丁库 baseline 逐字一致
-      PATCHES_BASE_SHA: 19d1b4de6d37bccecc3ad9144d279f1baa405eb1
-      PATCHES_KERNEL_VERSION: 7.4-rc3
+      PATCHES_BASE_SHA: a4d7daea71be591034445c17d4d81132a1785a12
+      PATCHES_KERNEL_VERSION: 7.4-rc4
       # uImage 头内地址，与实机验证过的镜像一致
       UIMAGE_LOADADDR: "0x02000000"
       TARGET_DTB: hi3798mv100-ec6108v9c.dtb
@@ -77,7 +77,49 @@ jobs:
             u-boot-tools device-tree-compiler quilt git wget xz-utils
           arm-linux-gnueabihf-gcc --version | sed -n '1p'
 
-      - name: 拉取内核源码（匹配补丁基线 commit）
+      - name: 拉取补丁仓库并读取基线
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "$PATCHES_REPO" histb-patches
+          cd histb-patches
+
+          echo "=== 补丁库 baseline 原文 ==="
+          if [ -f baseline ]; then
+            cat baseline
+          else
+            echo "(补丁库没有 baseline 文件，沿用 workflow 里的兜底值)"
+          fi
+
+          # 兼容四种写法：KEY = v / KEY=v / "# KEY = v" / KEY := v
+          #   ★ 补丁库 rc3 起用的是 "KERNEL_VERSION := 7.4-rc3"（make 写法）。
+          #     只认 "=" 的正则在它上面取到空串 → 静默回落到本文件底部的兜底值，
+          #     「自动读基线」于是形同失效，库里换版本也不会跟着动。
+          #   ★ 末尾 || true：baseline 不存在时 sed 返回非零，否则 set -e 直接杀步骤。
+          get() { sed -n "s/^[#[:space:]]*$1[[:space:]]*:*=[[:space:]]*//p" baseline 2>/dev/null | head -1 | tr -d '[:space:]' || true; }
+          KV="$(get KERNEL_VERSION)"; SHA="$(get BASE_SHA)"
+          [ -n "$KV" ]  || KV="$PATCHES_KERNEL_VERSION"
+          [ -n "$SHA" ] || SHA="$PATCHES_BASE_SHA"
+
+          echo "=== 本次采用的基线 ==="
+          echo "KERNEL_VERSION = $KV"
+          echo "BASE_SHA       = $SHA"
+          echo "PATCHES_KERNEL_VERSION=$KV" >> "$GITHUB_ENV"
+          echo "PATCHES_BASE_SHA=$SHA"      >> "$GITHUB_ENV"
+
+          echo "=== 补丁库布局检查（series 或根目录平铺两种都支持）==="
+          mapfile -t patches < <(find . -name '*.patch' -type f | LC_ALL=C sort -V)
+          echo "补丁总数：${#patches[@]}"
+          if [ "${#patches[@]}" -eq 0 ]; then
+            echo "::error::补丁库里没有 .patch 文件"
+            exit 1
+          fi
+          if [ -f series ]; then
+            echo "存在 series，脚本将按 series 顺序应用"
+          else
+            echo "无 series，脚本将按文件名序号排序应用"
+          fi
+
+      - name: 拉取内核源码（基线 commit 取自补丁库 baseline）
         run: |
           set -euo pipefail
           echo "拉取内核基线：$PATCHES_KERNEL_VERSION (commit: $PATCHES_BASE_SHA)"
@@ -85,44 +127,16 @@ jobs:
           cd linux_build
           git checkout -q "$PATCHES_BASE_SHA"
 
-          # 规范化：7.4.0-rc2 -> 7.4-rc3，使两种写法等价
+          # 规范化：7.4.0-rc3 -> 7.4-rc3，使两种写法等价
           norm() { printf '%s' "$1" | sed -E 's/^([0-9]+\.[0-9]+)\.0/\1/'; }
           ACT="$(make -s kernelversion)"
           EXP="$PATCHES_KERNEL_VERSION"
           echo "实际内核版本：$ACT ；baseline 期望：$EXP"
           if [ "$(norm "$ACT")" != "$(norm "$EXP")" ]; then
-            echo "::error::版本不匹配：期望 $EXP，实际 $ACT"
+            echo "::error::版本不匹配：期望 $EXP，实际 $ACT —— 请核对补丁库 baseline 里的 BASE_SHA 是否与 KERNEL_VERSION 配套"
             exit 1
           fi
           echo "版本校验通过：$ACT"
-
-      - name: 拉取补丁仓库
-        run: |
-          set -euo pipefail
-          git clone --depth 1 "$PATCHES_REPO" histb-patches
-          cd histb-patches
-          echo "=== 补丁库 baseline ==="
-          grep -E 'KERNEL_VERSION|BASE_SHA' baseline || true
-          echo "=== 补丁库布局检查（根目录平铺 quilt 库）==="
-          # mapfile 一次读完，不用 head，避免 SIGPIPE
-          mapfile -t patches < <(find . -maxdepth 1 -name '*.patch' -type f | LC_ALL=C sort -V)
-          echo "根目录补丁数量：${#patches[@]}"
-          if [ "${#patches[@]}" -eq 0 ]; then
-            echo "::error::补丁库根目录下没有 .patch 文件"
-            exit 1
-          fi
-          echo "前3个补丁："
-          for p in "${patches[@]:0:3}"; do echo "  $p"; done
-          if [ -f quilt.conf ]; then
-            echo "quilt.conf 存在（--fuzz=0）"
-          else
-            echo "::warning::未见 quilt.conf"
-          fi
-          if [ -f series ]; then
-            echo "存在 series，脚本将按 series 顺序应用"
-          else
-            echo "无 series，脚本将按文件名序号排序应用全部补丁"
-          fi
 
       - name: 应用 histb 补丁（调用仓库根目录 apply_histb_patches.sh）
         run: |
