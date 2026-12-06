@@ -1,4 +1,4 @@
-name: "官方版玩客云三代(WS1608) Armbian"-选择编译
+name: "官方版玩客云三代(WS1608) Armbian-mian分支-选择编译"
 on:
   workflow_dispatch:
      inputs:
