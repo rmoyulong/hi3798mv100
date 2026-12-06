@@ -1,6 +1,15 @@
-name: "官方版编译玩客云三代 Armbian-main-6.18"
+name: "官方版玩客云三代(WS1608) Armbian"-选择编译
 on:
   workflow_dispatch:
+     inputs:
+      onecloud_branch_version:
+        type: choice
+        description: 选择源码分支
+        required: true
+        default: "6.18"
+        options:
+        - 6.12
+        - 6.18
   push:
     paths:
       - ".github/workflows/Armbian-main-6.18.yml"
@@ -20,21 +29,16 @@ jobs:
         id: get
         run: |
            TIME=${{ steps.time.outputs.time }}
-           TAG="Armbian_玩客云三代(WS1608)官方镜像_main_${TIME}"
+           TAG="Armbian_玩客云三代(WS1608)官方镜像_${{ inputs.onecloud_branch_version }}_${TIME}"
            export CORE_TAG=${TAG}
-         
+           echo $CORE_TAG
+           
            echo "CORE_TAG=$CORE_TAG" >> $GITHUB_ENV
            echo "CORE_TAG=$CORE_TAG" >> $GITHUB_OUTPUT
            echo ${{ env.CORE_TAG }}
-           
-           branch_version="main"
-           export branch_version=${branch_version}
-           echo "branch_version=$branch_version" >> $GITHUB_ENV
-           echo "branch_version=$branch_version" >> $GITHUB_OUTPUT
-           echo ${{ env.branch_version }}
+
     outputs:
       CORE_TAG: ${{ steps.get.outputs.CORE_TAG }} 
-      branch_version: ${{ steps.get.outputs.branch_version }}
       
   armbian_build_core:
     name: armbian-"${{ matrix.RELEASE }}"-"${{ matrix.TYPE }}"-固件编译
@@ -56,7 +60,7 @@ jobs:
           - trixie # Debian 13
           #- sid # Debian unstable
         TYPE:
-          #- minimal
+          - minimal
           - server
           #- xfce
           
@@ -67,7 +71,8 @@ jobs:
           armbian_release:    "${{ matrix.RELEASE }}"                        # userspace
           armbian_target:    "build"                        # build=image, kernel=kernel
           armbian_board:    "onecloud"                   # build target
-          armbian_branch:    "${{ needs.prepare.outputs.branch_version }}"
+          armbian_branch:    "main"
+          ONECLOUD_VERSION:  "${{ inputs.onecloud_branch_version }}"
           armbian_kernel_branch:    "current"
           armbian_ui:    "${{ matrix.TYPE }}"
           armbian_release_title:    "${{ needs.prepare.outputs.CORE_TAG }}"
