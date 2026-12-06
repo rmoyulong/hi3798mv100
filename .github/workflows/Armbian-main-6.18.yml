@@ -36,9 +36,16 @@ jobs:
            echo "CORE_TAG=$CORE_TAG" >> $GITHUB_ENV
            echo "CORE_TAG=$CORE_TAG" >> $GITHUB_OUTPUT
            echo ${{ env.CORE_TAG }}
+           
+           onecloud_version="${{ inputs.onecloud_branch_version }}"
+           export onecloud_branch_version=${onecloud_version}
+           echo "onecloud_branch_version=$onecloud_branch_version" >> $GITHUB_ENV
+           echo "onecloud_branch_version=$onecloud_branch_version" >> $GITHUB_OUTPUT
+           echo ${{ env.onecloud_branch_version }}           
 
     outputs:
       CORE_TAG: ${{ steps.get.outputs.CORE_TAG }} 
+      onecloud_branch_version: ${{ steps.get.outputs.onecloud_branch_version }}
       
   armbian_build_core:
     name: armbian-"${{ matrix.RELEASE }}"-"${{ matrix.TYPE }}"-固件编译
@@ -72,7 +79,7 @@ jobs:
           armbian_target:    "build"                        # build=image, kernel=kernel
           armbian_board:    "onecloud"                   # build target
           armbian_branch:    "main"
-          ONECLOUD_VERSION:  "${{ inputs.onecloud_branch_version }}"
+          ONECLOUD_VERSION:  "${{ needs.prepare.outputs.onecloud_branch_version }}"
           armbian_kernel_branch:    "current"
           armbian_ui:    "${{ matrix.TYPE }}"
           armbian_release_title:    "${{ needs.prepare.outputs.CORE_TAG }}"
