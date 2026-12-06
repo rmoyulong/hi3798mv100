@@ -6,10 +6,11 @@ on:
         type: choice
         description: 选择源码分支
         required: true
-        default: "6.18"
+        default: "7.3"
         options:
         - 6.12
         - 6.18
+        - 7.3
   push:
     paths:
       - ".github/workflows/Armbian-main-6.18.yml"
