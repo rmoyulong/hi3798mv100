@@ -12,6 +12,16 @@ on:
         - 7.3
         - 6.18
         - 6.12
+        
+      ONECLOUD_HDMI:
+        type: choice
+        description: "选择打开HDMI显示(实验性质)"
+        required: true
+        default: false
+        options:
+        - false
+        - true
+    
   push:
     paths:
       - ".github/workflows/Armbian-main.yml"
@@ -35,6 +45,8 @@ jobs:
            else
              onecloud_version="7.4"
            fi
+           
+           ONECLOUD_HDMI=${{ inputs.ONECLOUD_HDMI }}
           
            TIME=${{ steps.time.outputs.time }}
            TAG="Armbian_WS1608_${onecloud_version}_${TIME}"
@@ -48,11 +60,16 @@ jobs:
            export onecloud_branch_version=${onecloud_version}
            echo "onecloud_branch_version=$onecloud_branch_version" >> $GITHUB_ENV
            echo "onecloud_branch_version=$onecloud_branch_version" >> $GITHUB_OUTPUT
-           echo ${{ env.onecloud_branch_version }}           
+           echo ${{ env.onecloud_branch_version }}
+           
+           echo "ONECLOUD_HDMI=$ONECLOUD_HDMI" >> $GITHUB_ENV
+           echo "ONECLOUD_HDMI=$ONECLOUD_HDMI" >> $GITHUB_OUTPUT
+           echo ${{ env.ONECLOUD_HDMI }}
 
     outputs:
       CORE_TAG: ${{ steps.get.outputs.CORE_TAG }} 
       onecloud_branch_version: ${{ steps.get.outputs.onecloud_branch_version }}
+      ONECLOUD_HDMI: ${{ steps.get.outputs.ONECLOUD_HDMI }}
       
   armbian_build_core:
     name: armbian-"${{ matrix.RELEASE }}"-"${{ matrix.TYPE }}"-固件编译
@@ -87,6 +104,7 @@ jobs:
           armbian_board:    "onecloud"                   # build target
           armbian_branch:    "main"
           ONECLOUD_VERSION:  "${{ needs.prepare.outputs.onecloud_branch_version }}"
+          ONECLOUD_HDMI:     "${{ needs.prepare.outputs.ONECLOUD_HDMI }}"
           armbian_kernel_branch:    "current"
           armbian_ui:    "${{ matrix.TYPE }}"
           armbian_release_title:    "${{ needs.prepare.outputs.CORE_TAG }}"
