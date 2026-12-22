@@ -13,7 +13,7 @@ on:
         - 6.18
         - 6.12
         
-      ONECLOUD_HDMI:
+      ONECLOUD_HDMI_value:
         type: choice
         description: "选择打开HDMI显示(实验性质)"
         required: true
@@ -46,10 +46,10 @@ jobs:
              onecloud_version="7.4"
            fi
 
-           if [ -n "${{ inputs.ONECLOUD_HDMI }}" ]; then
-             ONECLOUD_HDMI=${{ inputs.ONECLOUD_HDMI }}
+           if [ -n "${{ inputs.ONECLOUD_HDMI_value }}" ]; then
+             HDMI_value=${{ inputs.ONECLOUD_HDMI_value }}
            else
-             ONECLOUD_HDMI=false
+             HDMI_value=false
            fi
           
            TIME=${{ steps.time.outputs.time }}
@@ -59,17 +59,16 @@ jobs:
            
            echo "CORE_TAG=$CORE_TAG" >> $GITHUB_ENV
            echo "CORE_TAG=$CORE_TAG" >> $GITHUB_OUTPUT
-           echo ${{ env.CORE_TAG }}
            
            export onecloud_branch_version=${onecloud_version}
            echo "onecloud_branch_version=$onecloud_branch_version" >> $GITHUB_ENV
            echo "onecloud_branch_version=$onecloud_branch_version" >> $GITHUB_OUTPUT
-           echo ${{ env.onecloud_branch_version }}
+           echo $onecloud_branch_version
            
-           export ONECLOUD_HDMI_value=${ONECLOUD_HDMI}
+           export ONECLOUD_HDMI_value=${HDMI_value}
            echo "ONECLOUD_HDMI_value=$ONECLOUD_HDMI_value" >> $GITHUB_ENV
            echo "ONECLOUD_HDMI_value=$ONECLOUD_HDMI_value" >> $GITHUB_OUTPUT
-           echo ${{ env.ONECLOUD_HDMI_value }}
+           echo $ONECLOUD_HDMI_value
 
     outputs:
       CORE_TAG: ${{ steps.get.outputs.CORE_TAG }} 
