@@ -49,7 +49,7 @@ jobs:
            if [ -n "${{ inputs.ONECLOUD_HDMI_value }}" ]; then
              HDMI_value=${{ inputs.ONECLOUD_HDMI_value }}
            else
-             HDMI_value=false
+             HDMI_value=true
            fi
           
            TIME=${{ steps.time.outputs.time }}
