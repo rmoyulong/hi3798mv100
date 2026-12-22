@@ -10,8 +10,6 @@ on:
         options:
         - 7.4
         - 7.3
-        - 6.18
-        - 6.12
         
       ONECLOUD_HDMI_value:
         type: choice
