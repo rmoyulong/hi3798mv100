@@ -45,8 +45,12 @@ jobs:
            else
              onecloud_version="7.4"
            fi
-           
-           ONECLOUD_HDMI=${{ inputs.ONECLOUD_HDMI }}
+
+           if [ -n "${{ inputs.ONECLOUD_HDMI }}" ]; then
+             ONECLOUD_HDMI=${{ inputs.ONECLOUD_HDMI }}
+           else
+             ONECLOUD_HDMI=false
+           fi
           
            TIME=${{ steps.time.outputs.time }}
            TAG="Armbian_WS1608_${onecloud_version}_${TIME}"
@@ -62,14 +66,15 @@ jobs:
            echo "onecloud_branch_version=$onecloud_branch_version" >> $GITHUB_OUTPUT
            echo ${{ env.onecloud_branch_version }}
            
-           echo "ONECLOUD_HDMI=$ONECLOUD_HDMI" >> $GITHUB_ENV
-           echo "ONECLOUD_HDMI=$ONECLOUD_HDMI" >> $GITHUB_OUTPUT
-           echo ${{ env.ONECLOUD_HDMI }}
+           export ONECLOUD_HDMI_value=${ONECLOUD_HDMI}
+           echo "ONECLOUD_HDMI_value=$ONECLOUD_HDMI_value" >> $GITHUB_ENV
+           echo "ONECLOUD_HDMI_value=$ONECLOUD_HDMI_value" >> $GITHUB_OUTPUT
+           echo ${{ env.ONECLOUD_HDMI_value }}
 
     outputs:
       CORE_TAG: ${{ steps.get.outputs.CORE_TAG }} 
       onecloud_branch_version: ${{ steps.get.outputs.onecloud_branch_version }}
-      ONECLOUD_HDMI: ${{ steps.get.outputs.ONECLOUD_HDMI }}
+      ONECLOUD_HDMI_value: ${{ steps.get.outputs.ONECLOUD_HDMI_value }}
       
   armbian_build_core:
     name: armbian-"${{ matrix.RELEASE }}"-"${{ matrix.TYPE }}"-固件编译
@@ -104,7 +109,7 @@ jobs:
           armbian_board:    "onecloud"                   # build target
           armbian_branch:    "main"
           ONECLOUD_VERSION:  "${{ needs.prepare.outputs.onecloud_branch_version }}"
-          ONECLOUD_HDMI:     "${{ needs.prepare.outputs.ONECLOUD_HDMI }}"
+          ONECLOUD_HDMI:     "${{ needs.prepare.outputs.ONECLOUD_HDMI_value }}"
           armbian_kernel_branch:    "current"
           armbian_ui:    "${{ matrix.TYPE }}"
           armbian_release_title:    "${{ needs.prepare.outputs.CORE_TAG }}"
