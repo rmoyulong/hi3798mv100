@@ -142,9 +142,9 @@ jobs:
         run: |
           #set -euo pipefail
           cd histb-patches
-          rm -f 305-05-dt-bindings-pwm-add-hi3716cv200-pwm.patch
-          rm -f 810-03-ARM-dts-hisilicon-add-the-Huawei-EC6108V9C-board.patch
-          rm -f 900-mach-cv200-bring-up-instruments.patch
+          #rm -f 305-05-dt-bindings-pwm-add-hi3716cv200-pwm.patch
+          #rm -f 810-03-ARM-dts-hisilicon-add-the-Huawei-EC6108V9C-board.patch
+          #rm -f 900-mach-cv200-bring-up-instruments.patch
           echo "已清理所有海思无关板级补丁，剩余补丁数：$(find . -name '*.patch' -type f | wc -l)"
           
       - name: 应用 histb 补丁（调用仓库根目录 apply_histb_patches.sh）
