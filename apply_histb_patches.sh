@@ -8,6 +8,11 @@ set -euo pipefail
 #   应用方式：一次 git apply 批量应用全部补丁（严格上下文，等价 quilt --fuzz=0）
 #            不做逐补丁 git am / git commit，CI 只关心最终源码树
 #   失败时回滚到应用前状态，并逐个复现以精确定位冲突补丁
+#   内置上游补丁库适配层（UPSTREAM_ADAPT=1，可关闭）：
+#     - 900-mach-cv200-bring-up-instruments.patch 依赖已从库中删除的
+#       ARCH_HI3716CV200 Kconfig 符号，属过时 bench-only 补丁，自动排除
+#     - 810-03 的 Makefile hunk 与新版 805-02 上下文重叠（上游库内部冲突），
+#       去掉其 Makefile hunk 后由脚本幂等追加 dtb-$(CONFIG_ARCH_HISI) 行
 #
 # 用法：
 #   cd <内核源码根目录>
@@ -18,12 +23,14 @@ set -euo pipefail
 #   LOG_FILE           日志文件，默认 /tmp/histb_patch_apply.log
 #   SKIP_ON_CONFLICT   1 = 跳过冲突补丁继续（默认 0，遇冲突即中止并回滚）
 #   COMMIT_RESULT      1 = 全部成功后把结果提交为一个 commit（默认 0，CI 无需提交）
+#   UPSTREAM_ADAPT     1 = 启用上游补丁库适配层（默认 1；设 0 为原样应用）
 # ============================================================
 
 PATCHES_DIR="${PATCHES_DIR:-../histb-hi3798-patches}"
 LOG_FILE="${LOG_FILE:-/tmp/histb_patch_apply.log}"
 SKIP_ON_CONFLICT="${SKIP_ON_CONFLICT:-0}"
 COMMIT_RESULT="${COMMIT_RESULT:-0}"
+UPSTREAM_ADAPT="${UPSTREAM_ADAPT:-1}"
 
 # 非交互判定：CI=true 或 -y/--yes，避免无终端时 read 失败
 AUTO_YES=0
@@ -168,6 +175,57 @@ if ! tr -d '\r' < "${PATCH_FILES[0]}" | cmp -s - "${PATCH_FILES[0]}"; then
     PATCH_FILES=( "${NORMALIZED[@]}" )
 fi
 
+# 上游补丁库适配层：处理 131 补丁库中 810-03 与 805-02、900 的内部冲突
+NEED_EC6108_DTB=0
+if [[ "$UPSTREAM_ADAPT" == "1" ]]; then
+    PY="$(command -v python3 || command -v python || true)"
+    if [[ -z "$PY" ]]; then
+        log_error "上游适配层需要 python3，请安装或设 UPSTREAM_ADAPT=0"
+        exit 1
+    fi
+    [[ -n "$TMP_DIR" ]] || TMP_DIR="$(mktemp -d)"
+    ADAPTED=()
+    for p in "${PATCH_FILES[@]}"; do
+        name="$(basename "$p")"
+        case "$name" in
+            900-mach-cv200-bring-up-instruments.patch)
+                if grep -q "ARCH_HI3716CV200" "$p"; then
+                    log_warn "上游适配：排除过时 bench 补丁 $name（依赖已删除的 ARCH_HI3716CV200）"
+                    continue
+                fi
+                ADAPTED+=( "$p" )
+                ;;
+            810-03-ARM-dts-hisilicon-add-the-Huawei-EC6108V9C-board.patch)
+                dst="$TMP_DIR/adapted-$name"
+                "$PY" - "$p" "$dst" <<'PY'
+import sys
+src, dst = sys.argv[1], sys.argv[2]
+lines = open(src, encoding='utf-8', errors='replace').read().splitlines(keepends=True)
+out, skip = [], False
+for line in lines:
+    if line.startswith('--- a/arch/arm/boot/dts/hisilicon/Makefile'):
+        skip = True
+        continue
+    if skip and (line.startswith('--- ') or line.startswith('diff --git ')):
+        skip = False
+    if not skip:
+        out.append(line)
+with open(dst, 'w', encoding='utf-8', newline='') as f:
+    f.writelines(out)
+PY
+                log_warn "上游适配：移除 $name 的 Makefile hunk（与新版 805-02 冲突），改由脚本追加 DTB 行"
+                ADAPTED+=( "$dst" )
+                NEED_EC6108_DTB=1
+                ;;
+            *)
+                ADAPTED+=( "$p" )
+                ;;
+        esac
+    done
+    PATCH_FILES=( "${ADAPTED[@]}" )
+    log_info "适配后实际待应用：${#PATCH_FILES[@]} 个补丁"
+fi
+
 if [[ "$SKIP_ON_CONFLICT" != "1" ]]; then
     # 严格模式（默认）：一次批量应用，正确处理补丁间依赖（前序补丁新增文件、后序补丁修改）
     log_info "一次性批量应用（git apply，严格上下文，等价 quilt --fuzz=0）…"
@@ -200,6 +258,14 @@ else
     if [[ $OK -eq 0 ]]; then
         log_error "没有任何补丁被成功应用"
         exit 1
+    fi
+fi
+
+if [[ "$NEED_EC6108_DTB" == "1" ]]; then
+    MK="arch/arm/boot/dts/hisilicon/Makefile"
+    if [[ -f "$MK" ]] && ! grep -q 'hi3798mv100-ec6108v9c.dtb' "$MK"; then
+        printf 'dtb-$(CONFIG_ARCH_HISI) += hi3798mv100-ec6108v9c.dtb\n' >> "$MK"
+        log_info "上游适配：已向 $MK 追加 hi3798mv100-ec6108v9c.dtb"
     fi
 fi
 
