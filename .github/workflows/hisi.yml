@@ -140,9 +140,10 @@ jobs:
 
       - name: 预清理无关海思补丁（防 EC6108V9C 等板级补丁冲突）
         run: |
-          set -euo pipefail
+          #set -euo pipefail
           cd histb-patches
-          find . -name "*hi3798*" -o -name "*EC6108V9C*" | xargs rm -f 2>/dev/null || true
+          rm -f 305-05-dt-bindings-pwm-add-hi3716cv200-pwm.patch
+          rm -f 810-03-ARM-dts-hisilicon-add-the-Huawei-EC6108V9C-board.patch
           echo "已清理所有海思无关板级补丁，剩余补丁数：$(find . -name '*.patch' -type f | wc -l)"
           
       - name: 应用 histb 补丁（调用仓库根目录 apply_histb_patches.sh）
