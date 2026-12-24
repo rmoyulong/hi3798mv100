@@ -151,6 +151,8 @@ jobs:
           # 该脚本自判：有 series 按 series，没有则按文件名序号应用根目录全部 *.patch；
           # 一次 git apply 按序批量应用全部补丁，严格上下文（等价 quilt --fuzz=0），
           # 能正确处理补丁间依赖；遇冲突即中止并回滚，不会静默产出缺补丁的内核
+          # 脚本内置上游补丁库适配层（UPSTREAM_ADAPT=auto）：默认原样应用全部补丁，
+          # 仅在遇到历史上 810-03/900 冲突时自动回退适配（上游 2026-12-24 已修正）
           PATCHES_DIR="../histb-patches" CI=true bash ../apply_histb_patches.sh -y
           echo "=== 板级 dts 检查 ==="
           ls arch/arm/boot/dts/hisilicon/hi3798mv100*.dts 2>/dev/null || true

@@ -1,14 +1,16 @@
 name: Hi3798MV100 内核自动构建
 
 # ============================================================
-# 修订说明（v5）
+# 修订说明（v6）
 # ------------------------------------------------------------
-# 1) 基线跟随补丁库 baseline：KERNEL_VERSION = 7.4-rc5，
-#    BASE_SHA = fe6ff8d5d675c01793b9f051d16055dd4aa75244
+# 1) 基线跟随补丁库 baseline：KERNEL_VERSION = 7.4，
+#    BASE_SHA = 87b69755cfd30f028f8f8822a7f1ea88036f7d88
 # 2) 版本校验改为“规范化后比较”（去掉 X.Y.0 里的 .0），
-#    7.4-rc5 与内核自报的 7.4.0-rc5 视为同一版本
+#    7.4 与内核自报的 7.4.0 视为同一版本
 # 3) 补丁库为“根目录平铺 quilt 库”：无 pending-7.5/hack-7.5 桶目录、
 #    无 series；补丁应用继续调用仓库根目录的 apply_histb_patches.sh
+#    v6 改为一次 git apply 批量应用全部补丁（严格上下文 --fuzz=0），
+#    不再逐补丁 git am/commit，速度更快；失败时回滚并精确定位冲突补丁
 # 4) eMMC 驱动符号以 kernel.config 与设备树为准，不再猜：
 #    dts 中 emmc 节点 compatible = "hisilicon,hi3798cv200-dw-mshc"
 #      -> drivers/mmc/host/dw_mmc-hi3798cv200.c
@@ -18,8 +20,11 @@ name: Hi3798MV100 内核自动构建
 # 6) 启动参数由 bootargs 分区下发，内核内 CONFIG_CMDLINE 留空
 # 7) uImage 保持加载/入口 0x02000000、-C none，
 #    设备树追加在 zImage 末尾并校验魔数 d00dfeed
-# 8) 【本版新增】构建成功后自动发布到 GitHub Release，
+# 8) 构建成功后自动发布到 GitHub Release，
 #    附带说明文本与校验用的 sha256sums.txt
+# 9) 【v6】移除“预清理无关海思补丁”步骤：它删掉的 810-03 正是
+#    TARGET_DTB (hi3798mv100-ec6108v9c.dtb) 的来源，与打包步骤自相矛盾。
+#    上游补丁在对应基线上全部可干净应用，无需人工删补丁
 # ============================================================
 
 on:
@@ -43,10 +48,11 @@ jobs:
       CROSS_COMPILE: arm-linux-gnueabihf-
       KERNEL_REPO: https://github.com/torvalds/linux.git
       # 补丁仓库
-      PATCHES_REPO: https://github.com/rmoyulong/histb-mainline_patches
-      # 与补丁库 baseline 逐字一致
-      PATCHES_BASE_SHA: 0c2bc7e77f8a46125d6da37a048612fe7dd4be24
-      PATCHES_KERNEL_VERSION: 7.4-rc7
+      #PATCHES_REPO: https://github.com/rmoyulong/histb-mainline_patches
+      PATCHES_REPO: https://github.com/histb-mainline/patches
+      # 与补丁库 baseline 逐字一致（baseline 读取失败时的兜底值）
+      PATCHES_BASE_SHA: 87b69755cfd30f028f8f8822a7f1ea88036f7d88
+      PATCHES_KERNEL_VERSION: 7.4
       # uImage 头内地址，与实机验证过的镜像一致
       UIMAGE_LOADADDR: "0x02000000"
       TARGET_DTB: hi3798mv100-ec6108v9c.dtb
@@ -143,7 +149,10 @@ jobs:
           set -euo pipefail
           cd linux_build
           # 该脚本自判：有 series 按 series，没有则按文件名序号应用根目录全部 *.patch；
-          # 等价于 quilt --fuzz=0，遇冲突即中止并回滚，不会静默产出缺补丁的内核
+          # 一次 git apply 按序批量应用全部补丁，严格上下文（等价 quilt --fuzz=0），
+          # 能正确处理补丁间依赖；遇冲突即中止并回滚，不会静默产出缺补丁的内核
+          # 脚本内置上游补丁库适配层（UPSTREAM_ADAPT=auto）：默认原样应用全部补丁，
+          # 仅在遇到历史上 810-03/900 冲突时自动回退适配（上游 2026-12-24 已修正）
           PATCHES_DIR="../histb-patches" CI=true bash ../apply_histb_patches.sh -y
           echo "=== 板级 dts 检查 ==="
           ls arch/arm/boot/dts/hisilicon/hi3798mv100*.dts 2>/dev/null || true
@@ -231,7 +240,7 @@ jobs:
           DTB="arch/arm/boot/dts/hisilicon/$TARGET_DTB"
           if [ ! -f "$DTB" ]; then
             echo "::error::设备树不存在: $DTB"
-            ls arch/arm/boot/dts/hisilicon/hi3798mv100*.dtb
+            ls arch/arm/boot/dts/hisilicon/hi3798mv100*.dtb 2>/dev/null || true
             exit 1
           fi
 
@@ -288,7 +297,7 @@ jobs:
           ## 说明文本
 
           - 内核基线：Linux ${KREL}（commit ${PATCHES_BASE_SHA}），工作树按补丁库 baseline 提取
-          - 补丁来源：histb-mainline_patches，根目录平铺 quilt 库，--fuzz=0 严格应用，冲突即回滚
+          - 补丁来源：histb-mainline/patches，根目录平铺 quilt 库，--fuzz=0 严格应用，冲突即回滚
           - 内核配置：来自仓库 kernel.config，串口、eMMC、ext4 均编入内核（=y），不依赖模块
           - eMMC 驱动：compatible = hisilicon,hi3798cv200-dw-mshc，对应 CONFIG_MMC_DW_HI3798CV200
           - 启动参数：内核内 CONFIG_CMDLINE 留空，root= 由 bootargs 分区下发，不写死分区号

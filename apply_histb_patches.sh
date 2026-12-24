@@ -8,11 +8,12 @@ set -euo pipefail
 #   应用方式：一次 git apply 批量应用全部补丁（严格上下文，等价 quilt --fuzz=0）
 #            不做逐补丁 git am / git commit，CI 只关心最终源码树
 #   失败时回滚到应用前状态，并逐个复现以精确定位冲突补丁
-#   内置上游补丁库适配层（UPSTREAM_ADAPT=1，可关闭）：
-#     - 900-mach-cv200-bring-up-instruments.patch 依赖已从库中删除的
-#       ARCH_HI3716CV200 Kconfig 符号，属过时 bench-only 补丁，自动排除
-#     - 810-03 的 Makefile hunk 与新版 805-02 上下文重叠（上游库内部冲突），
+#   内置上游补丁库适配层（UPSTREAM_ADAPT=auto，仅原样应用失败时按需启用）：
+#     - 900-mach-cv200-bring-up-instruments.patch 旧版依赖已删除的
+#       ARCH_HI3716CV200 Kconfig 符号，属过时 bench-only 补丁，排除
+#     - 810-03 旧版 Makefile hunk 与新版 805-02 上下文重叠，
 #       去掉其 Makefile hunk 后由脚本幂等追加 dtb-$(CONFIG_ARCH_HISI) 行
+#   上游 2026-12-24 已修正这两处，因此现在默认走原样应用、不会触发适配层
 #
 # 用法：
 #   cd <内核源码根目录>
@@ -23,14 +24,14 @@ set -euo pipefail
 #   LOG_FILE           日志文件，默认 /tmp/histb_patch_apply.log
 #   SKIP_ON_CONFLICT   1 = 跳过冲突补丁继续（默认 0，遇冲突即中止并回滚）
 #   COMMIT_RESULT      1 = 全部成功后把结果提交为一个 commit（默认 0，CI 无需提交）
-#   UPSTREAM_ADAPT     1 = 启用上游补丁库适配层（默认 1；设 0 为原样应用）
+#   UPSTREAM_ADAPT     auto = 失败后按需回退（默认）；1 = 强制适配；0 = 禁用
 # ============================================================
 
 PATCHES_DIR="${PATCHES_DIR:-../histb-hi3798-patches}"
 LOG_FILE="${LOG_FILE:-/tmp/histb_patch_apply.log}"
 SKIP_ON_CONFLICT="${SKIP_ON_CONFLICT:-0}"
 COMMIT_RESULT="${COMMIT_RESULT:-0}"
-UPSTREAM_ADAPT="${UPSTREAM_ADAPT:-1}"
+UPSTREAM_ADAPT="${UPSTREAM_ADAPT:-auto}"
 
 # 非交互判定：CI=true 或 -y/--yes，避免无终端时 read 失败
 AUTO_YES=0
@@ -175,16 +176,17 @@ if ! tr -d '\r' < "${PATCH_FILES[0]}" | cmp -s - "${PATCH_FILES[0]}"; then
     PATCH_FILES=( "${NORMALIZED[@]}" )
 fi
 
-# 上游补丁库适配层：处理 131 补丁库中 810-03 与 805-02、900 的内部冲突
 NEED_EC6108_DTB=0
-if [[ "$UPSTREAM_ADAPT" == "1" ]]; then
+
+# 上游补丁库适配层：兼容 2026-12-24 之前 810-03/900 的内部冲突版本
+enable_upstream_adapt() {
+    local PY ADAPTED=() p name dst
     PY="$(command -v python3 || command -v python || true)"
     if [[ -z "$PY" ]]; then
         log_error "上游适配层需要 python3，请安装或设 UPSTREAM_ADAPT=0"
         exit 1
     fi
     [[ -n "$TMP_DIR" ]] || TMP_DIR="$(mktemp -d)"
-    ADAPTED=()
     for p in "${PATCH_FILES[@]}"; do
         name="$(basename "$p")"
         case "$name" in
@@ -224,21 +226,42 @@ PY
     done
     PATCH_FILES=( "${ADAPTED[@]}" )
     log_info "适配后实际待应用：${#PATCH_FILES[@]} 个补丁"
-fi
+}
+
+batch_apply() {
+    git apply --whitespace=nowarn "${PATCH_FILES[@]}" >>"$LOG_FILE" 2>&1
+}
 
 if [[ "$SKIP_ON_CONFLICT" != "1" ]]; then
     # 严格模式（默认）：一次批量应用，正确处理补丁间依赖（前序补丁新增文件、后序补丁修改）
+    [[ "$UPSTREAM_ADAPT" == "1" ]] && enable_upstream_adapt
     log_info "一次性批量应用（git apply，严格上下文，等价 quilt --fuzz=0）…"
-    if git apply --whitespace=nowarn "${PATCH_FILES[@]}" >>"$LOG_FILE" 2>&1; then
+    if batch_apply; then
         OK=${#PATCH_FILES[@]}
         SKIPPED=0
     else
         rollback
-        bad="$(locate_bad_patch)"
-        log_error "  [FAIL] ${bad:-未知补丁}"
-        log_error "批量应用失败，已回滚，内核源码恢复原状；详细错误见 $LOG_FILE 末尾"
-        tail -20 "$LOG_FILE" >&2
-        exit 1
+        if [[ "$UPSTREAM_ADAPT" == "auto" ]]; then
+            log_warn "原样应用失败，启用上游补丁库适配层重试…"
+            enable_upstream_adapt
+            if batch_apply; then
+                OK=${#PATCH_FILES[@]}
+                SKIPPED=0
+            else
+                rollback
+                bad="$(locate_bad_patch)"
+                log_error "  [FAIL] ${bad:-未知补丁}"
+                log_error "适配后仍失败，已回滚，内核源码恢复原状；详细错误见 $LOG_FILE 末尾"
+                tail -20 "$LOG_FILE" >&2
+                exit 1
+            fi
+        else
+            bad="$(locate_bad_patch)"
+            log_error "  [FAIL] ${bad:-未知补丁}"
+            log_error "批量应用失败，已回滚，内核源码恢复原状；详细错误见 $LOG_FILE 末尾"
+            tail -20 "$LOG_FILE" >&2
+            exit 1
+        fi
     fi
 else
     # 宽松模式：逐个应用并跳过冲突项，便于排查问题补丁
